@@ -95,6 +95,10 @@ impl Compositor {
                 } else {
                     wgpu::InstanceFlags::empty()
                 },
+                // Windows: honour WGPU_DX12_PRESENTATION_SYSTEM so a
+                // transparent window uses a DirectComposition visual.
+                #[cfg(windows)]
+                backend_options: wgpu::BackendOptions::from_env_or_default(),
                 ..Default::default()
             },
         )
@@ -131,6 +135,15 @@ impl Compositor {
         let mut adapter = None;
         #[cfg_attr(not(unix), allow(dead_code))]
         if std::env::var_os("WGPU_ADAPTER_NAME").is_none() {
+            // Windows: request the adapter from the primary instance so the
+            // backend options (DX12 presentation system) are kept. Without
+            // this the adapter stays unset here and the fallback below
+            // creates an instance without those options.
+            #[cfg(windows)]
+            {
+                adapter = instance.request_adapter(&adapter_options).await.ok();
+            }
+
             #[cfg(wayland_platform)]
             if let Some((vendor_id, device_id)) = ids {
                 adapter = instance
@@ -182,6 +195,11 @@ impl Compositor {
                         } else {
                             wgpu::InstanceFlags::empty()
                         },
+                        // Windows: keep the env-selected DX12 presentation
+                        // system on the fallback path too.
+                        #[cfg(windows)]
+                        backend_options:
+                            wgpu::BackendOptions::from_env_or_default(),
                         ..Default::default()
                     },
                 )
@@ -236,7 +254,16 @@ impl Compositor {
 
                 log::info!("Available alpha modes: {alpha_modes:#?}");
 
-                let preferred_alpha = if alpha_modes
+                // iced's shaders write premultiplied colour and accumulate
+                // alpha with One/OneMinusSrcAlpha. Windows needs PreMultiplied
+                // for a transparent DirectComposition surface to composite
+                // correctly; other platforms keep upstream's order.
+                let preferred_alpha = if cfg!(windows)
+                    && alpha_modes
+                        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+                {
+                    wgpu::CompositeAlphaMode::PreMultiplied
+                } else if alpha_modes
                     .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
                 {
                     wgpu::CompositeAlphaMode::PostMultiplied
